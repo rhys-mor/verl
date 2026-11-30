@@ -528,6 +528,8 @@ class vLLMHttpServer:
         if self._disaggregation_role != "null":
             args["kv_transfer_config"] = json.dumps(self._disaggregation_kv_transfer_config)
 
+        RLInsightLogger.configure_vllm_tracing(args, self.replica_rank, self.config.trace)
+
         server_args = ["serve", self.model_config.local_path] + build_cli_args_from_config(args)
 
         if self.replica_rank == 0:
@@ -719,8 +721,9 @@ class vLLMHttpServer:
         # and numeric logprobs (never .text), so detokenizing every generated token into a
         # string is pure overhead. Skip it. Guard: string-based `stop` / `bad_words` need
         # detokenized text to match, so only skip when neither is used (`stop_token_ids`
-        # is unaffected). Teacher requests already set detokenize=False upstream, so this
-        # setdefault leaves them untouched.
+        # is unaffected). Teacher prompt-logprob requests get detokenize=False here too:
+        # they never set `stop` / `bad_words`, and the teacher manager leaves `detokenize`
+        # out of its sampling params because SGLang rejects it.
         if not sampling_params.get("stop") and not sampling_params.get("bad_words"):
             sampling_params.setdefault("detokenize", False)
 
@@ -1540,6 +1543,10 @@ class vLLMHttpServer:
                         f"got {exec_backend!r}"
                     )
                 engine_kwargs["distributed_executor_backend"] = "ray"
+
+        if getattr(checkpoint_config, "backend", None) == "sharded_nixl":
+            if engine_kwargs.get("enable_eplb", False) or engine_kwargs.get("enable-eplb", False):
+                raise NotImplementedError("sharded_nixl with vLLM does not support EPLB")
 
         lora_enabled = getattr(self, "lora_as_adapter", False) or bool(engine_kwargs.get("enable_lora"))
         if (
